@@ -6,6 +6,7 @@
 """
 import argparse
 from collections import Counter
+from functools import wraps
 import gzip
 import io
 from pathlib import Path, PurePosixPath
@@ -62,8 +63,26 @@ def _gzip_ready(folder, names):
     return True
 
 
-def _download(url, dest):
-    if _nonempty(dest):
+def _tar_gzip_ready(path):
+    """验证tar结构并读完gzip尾部，避免复用中断或损坏的下载包。"""
+    if not _nonempty(path):
+        return False
+    try:
+        with gzip.open(path, "rb") as stream:
+            with tarfile.open(fileobj=stream, mode="r|") as archive:
+                has_members = False
+                for _ in archive:
+                    has_members = True
+            # tar结束标记可能早于gzip尾部；继续读取才能检查CRC和截断。
+            while stream.read(1024 * 1024):
+                pass
+        return has_members
+    except (OSError, EOFError, tarfile.TarError, zlib.error):
+        return False
+
+
+def _download(url, dest, validator=_nonempty):
+    if validator(dest):
         log(f"skip (exists): {dest.relative_to(ROOT)}")
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -79,8 +98,8 @@ def _download(url, dest):
 
     try:
         urllib.request.urlretrieve(url, tmp, reporthook=hook)
-        if not _nonempty(tmp):
-            raise ValueError(f"empty download: {url}")
+        if not validator(tmp):
+            raise ValueError(f"download validation failed: {url}")
         tmp.replace(dest)
         print()
     finally:
@@ -99,11 +118,38 @@ def _publish(stage, target, names):
         (stage / name).replace(target / name)
 
 
+class _ArchiveContentError(ValueError):
+    """压缩结构合法，但内容不符合当前数据集约定。"""
+
+
+def _quarantine_invalid_archive(filename):
+    """保留内容错误的包供诊断，下一次运行重新下载；I/O错误不移走缓存。"""
+    def decorate(fetch):
+        @wraps(fetch)
+        def wrapped(*args, **kwargs):
+            try:
+                return fetch(*args, **kwargs)
+            except (_ArchiveContentError, UnicodeError) as error:
+                archive = DATASET_ROOT / filename
+                if archive.is_file():
+                    invalid = archive.with_name(archive.name + ".invalid")
+                    try:
+                        archive.replace(invalid)
+                    except OSError as quarantine_error:
+                        error.add_note(f"Cannot quarantine {archive.name}: {quarantine_error}")
+                    else:
+                        log(f"invalid content quarantined: {invalid.relative_to(ROOT)}; rerun to download again")
+                raise
+        return wrapped
+    return decorate
+
+
 def fetch_boston():
     """旧实验兼容入口；当前第2章使用加州房价，默认不下载此文件。"""
     _download(SOURCES["boston"], DATASET_ROOT / "boston_house_prices.csv")
 
 
+@_quarantine_invalid_archive("cifar-10-python.tar.gz")
 def fetch_cifar10():
     target = CIFAR_DIR / "cifar-10-batches-py"
     names = [f"data_batch_{i}" for i in range(1, 6)] + ["test_batch", "batches.meta"]
@@ -111,7 +157,7 @@ def fetch_cifar10():
         log(f"skip (complete): {target.relative_to(ROOT)}")
         return
     tar_path = DATASET_ROOT / "cifar-10-python.tar.gz"
-    _download(SOURCES["cifar10"], tar_path)
+    _download(SOURCES["cifar10"], tar_path, validator=_tar_gzip_ready)
     with TemporaryDirectory(prefix="_cifar_prepare_", dir=DATASET_ROOT) as temp:
         stage = Path(temp)
         with tarfile.open(tar_path, "r:gz") as archive:
@@ -119,7 +165,7 @@ def fetch_cifar10():
             for name in names:
                 member = members.get(f"cifar-10-batches-py/{name}")
                 if member is None or member.size == 0:
-                    raise ValueError(f"CIFAR-10 archive missing nonempty {name}")
+                    raise _ArchiveContentError(f"CIFAR-10 archive missing nonempty {name}")
                 with archive.extractfile(member) as src, (stage / name).open("wb") as dst:
                     shutil.copyfileobj(src, dst)
         _publish(stage, target, names)
@@ -127,13 +173,14 @@ def fetch_cifar10():
     log("CIFAR-10 ready")
 
 
+@_quarantine_invalid_archive("aclImdb_v1.tar.gz")
 def fetch_imdb():
     splits = ("train", "dev", "test", "vocab")
     if _gzip_ready(IMDB_DIR, splits):
         log(f"skip (complete): {IMDB_DIR.relative_to(ROOT)}")
         return
     tar_path = DATASET_ROOT / "aclImdb_v1.tar.gz"
-    _download(SOURCES["imdb"], tar_path)
+    _download(SOURCES["imdb"], tar_path, validator=_tar_gzip_ready)
     # 直接从压缩包读取影评，避免解压数万个小文件和误用未解压完的目录。
     reviews = {(split, label): {} for split in ("train", "test") for label in ("pos", "neg")}
     # gzip只能高效顺序解压。先依包内顺序读取，再按文件名排序以保持原来的划分。
@@ -145,12 +192,12 @@ def fetch_imdb():
                 continue
             group = reviews[parts[1], parts[2]]
             if parts[3] in group:
-                raise ValueError(f"IMDB duplicate review: {member.name}")
+                raise _ArchiveContentError(f"IMDB duplicate review: {member.name}")
             with archive.extractfile(member) as stream:
                 text = stream.read().decode("utf-8")
             text = re.sub(r"\s+", " ", text.replace("<br />", " ")).strip().lower()
             if not text:
-                raise ValueError(f"IMDB empty review: {member.name}")
+                raise _ArchiveContentError(f"IMDB empty review: {member.name}")
             group[parts[3]] = text
 
     def collect(split):
@@ -158,8 +205,8 @@ def fetch_imdb():
         for label, label_dir in (("1", "pos"), ("0", "neg")):
             group = reviews[split, label_dir]
             if len(group) != IMDB_SPLIT_SIZE // 2:
-                raise ValueError(f"IMDB {split}/{label_dir}: expected "
-                                 f"{IMDB_SPLIT_SIZE // 2} reviews, got {len(group)}")
+                raise _ArchiveContentError(f"IMDB {split}/{label_dir}: expected "
+                                           f"{IMDB_SPLIT_SIZE // 2} reviews, got {len(group)}")
             items.extend((label, group[name]) for name in sorted(group))
         return items
 
@@ -183,13 +230,14 @@ def fetch_imdb():
     log("IMDB ready")
 
 
+@_quarantine_invalid_archive("lcqmc.tar.gz")
 def fetch_lcqmc():
     splits = ("train", "dev", "test")
     if _gzip_ready(LCQMC_DIR, splits):
         log(f"skip (complete): {LCQMC_DIR.relative_to(ROOT)}")
         return
     tar_path = DATASET_ROOT / "lcqmc.tar.gz"
-    _download(SOURCES["lcqmc"], tar_path)
+    _download(SOURCES["lcqmc"], tar_path, validator=_tar_gzip_ready)
     with TemporaryDirectory(prefix="_lcqmc_prepare_", dir=DATASET_ROOT) as temp:
         stage = Path(temp)
         with tarfile.open(tar_path, "r:gz") as archive:
@@ -197,14 +245,14 @@ def fetch_lcqmc():
             parents = {PurePosixPath(name).parent for name in members
                        if PurePosixPath(name).name in ("train.tsv", "train.txt")}
             if len(parents) != 1:
-                raise ValueError("LCQMC archive must contain exactly one train.tsv/train.txt directory")
+                raise _ArchiveContentError("LCQMC archive must contain exactly one train.tsv/train.txt directory")
             parent = parents.pop()
             for split in splits:
                 member = next((members[str(parent / f"{split}.{ext}")]
                                for ext in ("tsv", "txt")
                                if str(parent / f"{split}.{ext}") in members), None)
                 if member is None:
-                    raise ValueError(f"LCQMC archive missing {split}.tsv/.txt")
+                    raise _ArchiveContentError(f"LCQMC archive missing {split}.tsv/.txt")
                 rows = 0
                 with archive.extractfile(member) as raw, \
                         io.TextIOWrapper(raw, encoding="utf-8-sig") as src, \
@@ -214,11 +262,11 @@ def fetch_lcqmc():
                         if line_number == 1 and len(parts) == 3 and parts[-1].lower() == "label":
                             continue
                         if len(parts) != 3 or not parts[0].strip() or not parts[1].strip() or parts[2] not in ("0", "1"):
-                            raise ValueError(f"LCQMC {split}:{line_number}: expected text_a, text_b, label (0/1)")
+                            raise _ArchiveContentError(f"LCQMC {split}:{line_number}: expected text_a, text_b, label (0/1)")
                         dst.write("\t".join(parts) + "\n")
                         rows += 1
                 if rows == 0:
-                    raise ValueError(f"LCQMC {split}: no examples")
+                    raise _ArchiveContentError(f"LCQMC {split}: no examples")
         _publish(stage, LCQMC_DIR, [f"{split}.txt.gz" for split in splits])
     tar_path.unlink(missing_ok=True)
     log("LCQMC ready")

@@ -15,7 +15,7 @@
   - 用 `metric_fn(logits, y) -> float` + `higher_is_better=True/False` 解耦 metric 与 loss，dev metric 超过历史最佳就把 **`state_dict`** 写到 `best_path`；
   - `history` 同时记录 `train_loss`、`dev_loss`、`dev_metric`。
 - **iris 数据**用 `sklearn.datasets.load_iris`；标准化的 mean/std 只在训练集上拟合（避免信息泄露）。
-- moons 数据由 `sklearn.datasets.make_moons` 生成，并通过 `random_state` 固定随机性。
+- moons 数据由共享教学包的 `nndl.data.make_moons` 生成，并通过 `seed` 固定随机性。
 
 ## 测试
 

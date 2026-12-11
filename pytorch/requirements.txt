@@ -17,4 +17,8 @@ torch-geometric>=2.6    # chap9 Cora / PROTEINS 工程版实验
 # Notebook 执行 / 测试
 jupyter>=1.0
 nbconvert>=7.0
+nbclient>=0.10
+nbformat>=5.10
+jupyter-client>=8.0
+ipykernel>=6.0
 pytest>=7.0

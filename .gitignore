@@ -25,6 +25,7 @@ pytorch/datasets/lcqmc/
 pytorch/datasets/bert-base-chinese/
 pytorch/datasets/boston_house_prices.csv
 pytorch/datasets/*.tar.gz
+pytorch/datasets/*.tar.gz.invalid
 pytorch/datasets/_*_extract/
 pytorch/datasets/_*_prepare_*/
 pytorch/datasets/**/*.part

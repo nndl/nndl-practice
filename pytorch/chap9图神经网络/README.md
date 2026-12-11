@@ -29,3 +29,9 @@ Notebook默认执行以上教学配置。运行时间随设备变化，修改回
 ```bash
 python -m pytest pytorch/tests/test_chap9.py -q
 ```
+
+## 快速运行
+
+启动Jupyter前设置 `NNDL_QUICK_RUN=1`（PowerShell：`$env:NNDL_QUICK_RUN = '1'`；Bash：`export NNDL_QUICK_RUN=1`），然后在新内核中从头执行。Karate Club和Cora每模型训练5轮，Karate Club比较2个种子；链接预测5轮，随机图回归2轮。PROTEINS在原分层划分内部再抽取64/32/32张图并训练2轮，仍运行真实下载、验证选择、测试、混淆矩阵和ROC。Cora保留全图训练，t-SNE仅展示固定抽取的256个节点。
+
+快速模式用于检查执行流程，其损失、准确率和曲线不能用于复现书中实验结论。生成的检查点和其他产物存放在本章 `.outputs/quick/`；已有完整实验检查点不会被覆盖。数据下载缓存仍共用，首次运行仍需准备数据。恢复默认配置时，先停止Jupyter服务，取消环境变量后重新启动，再从头运行Notebook（PowerShell：`Remove-Item Env:NNDL_QUICK_RUN`；Bash：`unset NNDL_QUICK_RUN`）。

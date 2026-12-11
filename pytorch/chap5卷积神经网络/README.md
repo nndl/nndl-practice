@@ -27,3 +27,9 @@ MNIST训练/验证/测试分别取1,000/200/200条，上下篇使用同一划分
 ```bash
 python -m pytest pytorch/tests/test_chap5.py -q
 ```
+
+## 快速运行
+
+启动Jupyter前设置 `NNDL_QUICK_RUN=1`（PowerShell：`$env:NNDL_QUICK_RUN = '1'`；Bash：`export NNDL_QUICK_RUN=1`），然后在新内核中从头执行。MNIST和CIFAR-10均使用128/64/64条训练/验证/测试样本，各训练2轮。仍运行手写算子核验、残差对照、最佳模型加载和预测。
+
+快速模式用于检查执行流程，其损失、准确率和曲线不能用于复现书中实验结论。生成的检查点和其他产物存放在本章 `.outputs/quick/`；已有完整实验检查点不会被覆盖。数据下载缓存仍共用，首次运行仍需准备数据。恢复默认配置时，先停止Jupyter服务，取消环境变量后重新启动，再从头运行Notebook（PowerShell：`Remove-Item Env:NNDL_QUICK_RUN`；Bash：`unset NNDL_QUICK_RUN`）。

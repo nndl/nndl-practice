@@ -1,6 +1,10 @@
 """Regression tests for the actual chapter 10 Notebook and shared model code."""
 from pathlib import Path
 import ast,json,sys,copy,math,string,io,contextlib
+import hashlib
+import os
+import urllib.request
+import pytest
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -117,3 +121,104 @@ def test_bounded_tools_and_grounded_retrieval():
     assert ns['rag']('GPU预约上限是多少？')['evidence'][0]['id']=='gpu'
     assert ns['rag']('明天天气如何？')['evidence']==[]
     raises(lambda:ns['retrieve']('x',k=0))
+
+
+@pytest.mark.parametrize('question,expression,answer', [
+    ('计算 -2 + 3', '-2 + 3', '1'),
+    ('计算 .5 + .2', '.5 + .2', '0.7'),
+    ('计算： -2 × 3', '-2 * 3', '-6'),
+    (' -2 + 3 ', '-2 + 3', '1'),
+])
+def test_tool_call_preserves_complete_expression(question, expression, answer):
+    ns = definitions()
+    with contextlib.redirect_stdout(io.StringIO()):
+        exec(notebook_blocks()[15], ns)
+    result = ns['react_loop'](question)
+    assert result['history'][0]['input'] == expression
+    assert result['answer'] == answer
+
+
+def test_tool_call_rejects_invalid_suffix_instead_of_using_numeric_prefix():
+    ns = definitions()
+    with contextlib.redirect_stdout(io.StringIO()):
+        exec(notebook_blocks()[15], ns)
+    result = ns['react_loop']('计算 2 + 3 unexpected')
+    assert result['history'][0]['input'] == '2 + 3 unexpected'
+    assert not result['history'][1]['ok']
+    assert '工具未能完成' in result['answer']
+
+
+def test_corpus_download_recovers_after_interruption_and_checks_cached_hash(tmp_path, monkeypatch):
+    download = definitions()['download_tinyshakespeare']
+    dest = tmp_path / 'tinyshakespeare.txt'
+    original = b'old incomplete corpus'
+    dest.write_bytes(original)
+    content = b'First Citizen:\nA tiny fixture.\n'
+    digest = hashlib.sha256(content).hexdigest()
+    calls = []
+
+    def interrupted(url, path):
+        calls.append(url)
+        Path(path).write_bytes(b'partial')
+        raise OSError('connection interrupted')
+
+    monkeypatch.setattr(urllib.request, 'urlretrieve', interrupted)
+    with pytest.raises(OSError, match='interrupted'):
+        download(dest, digest)
+    assert dest.read_bytes() == original
+    assert not dest.with_name(dest.name + '.part').exists()
+
+    def complete(url, path):
+        calls.append(url)
+        Path(path).write_bytes(content)
+
+    monkeypatch.setattr(urllib.request, 'urlretrieve', complete)
+    assert download(dest, digest) == dest
+    assert download(dest, digest) == dest
+    assert dest.read_bytes() == content
+    assert len(calls) == 2
+
+
+def test_corpus_download_rejects_wrong_content_without_publishing(tmp_path, monkeypatch):
+    download = definitions()['download_tinyshakespeare']
+    dest = tmp_path / 'tinyshakespeare.txt'
+    dest.write_bytes(b'original')
+
+    def wrong_content(url, path):
+        Path(path).write_bytes(b'<html>download error</html>')
+
+    monkeypatch.setattr(urllib.request, 'urlretrieve', wrong_content)
+    with pytest.raises(ValueError, match='校验失败'):
+        download(dest)
+    assert dest.read_bytes() == b'original'
+    assert not dest.with_name(dest.name + '.part').exists()
+
+
+def test_quick_run_checkpoints_are_isolated_and_lower_part_loads_them(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('NNDL_QUICK_RUN', '1')
+    folder = Path(__file__).resolve().parents[1] / 'chap10大语言模型与智能体'
+    books = [json.loads((folder / f'大语言模型与智能体-{part}.ipynb').read_text(encoding='utf8'))
+             for part in ('上', '下')]
+    namespace = dict(Path=Path, os=os, torch=torch)
+    for book in books:
+        # 使用两篇实际的配置语句，检查各自选择同一个quick目录。
+        nodes = [node for node in ast.parse(''.join(book['cells'][1]['source'])).body
+                 if isinstance(node, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id in {'quick_run', 'checkpoint_dir'}
+                         for t in node.targets)]
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), 'quick-config', 'exec'), namespace)
+        assert namespace['checkpoint_dir'] == Path('models/quick')
+    for name in ('nanogpt_pretrained.pt', 'nanogpt_sft.pt'):
+        Path(name).write_bytes(b'full experiment checkpoint')
+    namespace.update(config={'vocab_size': 1}, chars=['a'], best_state={}, best_step=0, test_loss=1.)
+    save_source = ''.join(books[0]['cells'][18]['source'])
+    exec(save_source[save_source.index("checkpoint = {"):], namespace)
+    exec(''.join(books[1]['cells'][2]['source']), namespace)
+    assert namespace['checkpoint']['chars'] == ['a']
+    namespace.update(sft_config={'vocab_size': 1}, sft_best_state={})
+    save_source = ''.join(books[1]['cells'][13]['source'])
+    exec(save_source[save_source.index('torch.save('):], namespace)
+    for name in ('nanogpt_pretrained.pt', 'nanogpt_sft.pt'):
+        assert Path(name).read_bytes() == b'full experiment checkpoint'
+        assert (Path('models/quick') / name).is_file()
