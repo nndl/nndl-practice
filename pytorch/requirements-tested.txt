@@ -1,9 +1,9 @@
 # 2026-11-14 验证环境：Windows x64、Python 3.12.10、CPU。
 # 固定直接依赖版本；不是跨平台或全部传递依赖的锁文件。
 # 先安装对应平台的 PyTorch；本次 CPU 构建为 torch 2.12.0+cpu / torchvision 0.27.0+cpu：
-# python -m pip install torch==2.12.0 torchvision==0.27.0 --index-url https://download.pytorch.org/whl/cpu
+# python -m pip install torch==2.13.0 torchvision==0.27.0 --index-url https://download.pytorch.org/whl/cpu
 # 再运行：python -m pip install -r pytorch/requirements-tested.txt
-torch==2.12.0
+torch==2.13.0
 torchvision==0.27.0
 numpy==2.4.6
 pandas==3.0.3

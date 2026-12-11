@@ -3,7 +3,7 @@
 # CPU 安装：pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 # GPU 安装：按显卡驱动与所选 PyTorch 构建的兼容条件选择，参见 https://pytorch.org/get-started/
 
-torch>=2.7
+torch>=2.13.0
 torchvision>=0.22
 
 # 数据处理 / 绘图
