@@ -12,7 +12,7 @@ scikit-learn==1.8.0
 networkx==3.6.1
 torch-geometric==2.8.0
 jupyter==1.1.1
-nbconvert==7.17.1
+nbconvert==7.17.2
 nbclient==0.10.4
 nbformat==5.10.4
 jupyter-client==8.8.0
